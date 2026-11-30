@@ -163,7 +163,7 @@ function App() {
       <header className="header">
         <div className="brand-icon">AI</div>
         <div>
-          <h1>Knowledge Assistant</h1>
+          <h1>AlphaSync VLE</h1>
           <p>Local AI chatbot prototype</p>
         </div>
         <span className="status">

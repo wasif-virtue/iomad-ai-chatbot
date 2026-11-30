@@ -3,6 +3,8 @@ import mammoth from "mammoth";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { canAccessKnowledge } from "./accessControl.js";
+import type { AccessContext } from "./accessControl.js";
 
 const currentFile = fileURLToPath(import.meta.url);
 const currentDirectory = path.dirname(currentFile);
@@ -98,10 +100,19 @@ async function extractDocumentText(
 
   throw new Error(`Unsupported document type: ${extension}`);
 }
+type KnowledgeScope = "platform_public" | "company" | "course" | "restricted";
+
 type KnowledgeChunk = {
+  id: string;
   source: string;
   content: string;
   embedding: number[];
+
+  tenantId: string | null;
+  scope: KnowledgeScope;
+  allowedPermissions: string[];
+  courseId?: string;
+  documentId: string;
 };
 
 type OllamaEmbeddingResponse = {
@@ -141,58 +152,78 @@ async function createEmbeddings(texts: string[]): Promise<number[][]> {
 async function loadKnowledge(): Promise<KnowledgeChunk[]> {
   const files = await readdir(knowledgeDirectory);
 
-  
-const supportedFiles = files
-  .filter((file) => /\.(md|pdf|docx)$/i.test(file))
-  .sort();
+  const supportedFiles = files
+    .filter((file) => /\.(md|pdf|docx)$/i.test(file))
+    .sort();
 
-console.log("Knowledge directory:", knowledgeDirectory);
-console.log("Supported knowledge files:", supportedFiles);
-
+  console.log("Knowledge directory:", knowledgeDirectory);
+  console.log("Supported knowledge files:", supportedFiles);
 
   const chunks: Omit<KnowledgeChunk, "embedding">[] = [];
+  const documentPolicies: Record<
+    string,
+    Omit<KnowledgeChunk, "id" | "source" | "content" | "embedding">
+  > = {
+    "moodle-basics.md": {
+      tenantId: null,
+      scope: "platform_public",
+      allowedPermissions: [],
+      documentId: "moodle-basics",
+    },
+    "moodle-faq.md": {
+      tenantId: null,
+      scope: "platform_public",
+      allowedPermissions: [],
+      documentId: "moodle-faq",
+    },
+  };
 
   for (const file of supportedFiles) {
     const fullPath = path.join(knowledgeDirectory, file);
 
     try {
-const document = await extractDocumentText(fullPath, file);
+      const document = await extractDocumentText(fullPath, file);
 
-console.log(
-  `[Knowledge] ${file} raw text:`,
-  JSON.stringify(document),
-);
+      console.log(`[Knowledge] ${file} raw text:`, JSON.stringify(document));
 
-console.log(
-  `[Knowledge] ${file}: extracted ${document.length} characters`,
-);
+      console.log(
+        `[Knowledge] ${file}: extracted ${document.length} characters`,
+      );
 
-if (!document.trim()) {
-  console.warn(`[Knowledge] ${file} contains no extractable text.`);
-  continue;
-}
+      if (!document.trim()) {
+        console.warn(`[Knowledge] ${file} contains no extractable text.`);
+        continue;
+      }
 
-const paragraphs = document
-  .replace(/\r\n/g, "\n")
-  .split(/\n+/)
-  .map((paragraph) => paragraph.trim())
-  .filter(Boolean);
+      const paragraphs = document
+        .replace(/\r\n/g, "\n")
+        .split(/\n+/)
+        .map((paragraph) => paragraph.trim())
+        .filter(Boolean);
 
-let fileChunkCount = 0;
+      let fileChunkCount = 0;
 
-for (const paragraph of paragraphs) {
-  const textChunks = splitIntoChunks(paragraph);
+      for (const paragraph of paragraphs) {
+        const textChunks = splitIntoChunks(paragraph);
 
-  for (const content of textChunks) {
-    chunks.push({ source: file, content });
-    fileChunkCount++;
-  }
-}
+        for (const content of textChunks) {
+          const policy = documentPolicies[file];
+          chunks.push({
+  id: `${file}:${fileChunkCount}`,
+  source: file,
+  content,
+  tenantId: policy?.tenantId ?? null,
+  scope: policy?.scope ?? "restricted",
+  allowedPermissions: policy?.allowedPermissions ?? [],
+  ...(policy?.courseId ? { courseId: policy.courseId } : {}),
+  documentId: policy?.documentId ?? `unclassified-${file}`,
+});
+          fileChunkCount++;
+        }
+      }
 
-console.log(
-  `[Knowledge] ${file}: created ${fileChunkCount} chunks`,
-);
-} catch (error) {
+      console.log(`[Knowledge] ${file}: created ${fileChunkCount} chunks`);
+    } catch (error) {
       console.error(`Failed to read knowledge file "${file}":`, error);
       throw new Error(`Could not load knowledge file: ${file}`);
     }
@@ -266,11 +297,21 @@ function cosineSimilarity(a: number[], b: number[]): number {
 
 export async function searchKnowledge(
   question: string,
+  user: AccessContext | null,
   limit = MAX_RESULTS,
 ): Promise<{ source: string; content: string }[]> {
   const chunks = await getKnowledge();
+  // Fail closed when no trusted user context exists.
+if (!user || !user.authenticated) {
+  return [];
+}
 
-  if (chunks.length === 0 || !question.trim()) {
+// Filter knowledge before semantic ranking.
+const authorizedChunks = chunks.filter((chunk) =>
+  canAccessKnowledge(chunk, user),
+);
+
+  if (authorizedChunks.length === 0 || !question.trim()) {
     return [];
   }
 
@@ -281,41 +322,42 @@ export async function searchKnowledge(
   if (!questionEmbedding) {
     throw new Error("Ollama did not return an embedding for the question.");
   }
-console.log("[Search] Total loaded chunks:", chunks.length);
+  console.log("[Search] Authorized chunks:", authorizedChunks.length);
 
-console.table(
-  chunks.map((chunk, index) => ({
-    index,
-    source: chunk.source,
-    content: chunk.content.slice(0, 100),
-  })),
-);
-  const ranked = chunks
+if (process.env.NODE_ENV !== "production") {
+  console.table(
+    authorizedChunks.map((chunk, index) => ({
+      index,
+      source: chunk.source,
+    })),
+  );
+}
+ const ranked = authorizedChunks
     .map((chunk) => ({
       source: chunk.source,
       content: chunk.content,
       score: cosineSimilarity(questionEmbedding, chunk.embedding),
     }))
     .filter((chunk) => chunk.score >= MIN_SIMILARITY)
-    
+
     .sort((a, b) => b.score - a.score)
-    
+
     .slice(0, Math.max(0, limit));
-if (process.env.NODE_ENV !== "production") {
-  console.table(
-    ranked.map(({ source, score, content }) => ({
-      source,
-      score: Number(score.toFixed(3)),
-      preview: content.slice(0, 100),
-    })),
+  if (process.env.NODE_ENV !== "production") {
+    console.table(
+      ranked.map(({ source, score, content }) => ({
+        source,
+        score: Number(score.toFixed(3)),
+        preview: content.slice(0, 100),
+      })),
+    );
+  }
+  console.log(
+    "[Search] Result count:",
+    ranked.length,
+    "Sources:",
+    ranked.map((item) => item.source),
   );
-}
-console.log(
-  "[Search] Result count:",
-  ranked.length,
-  "Sources:",
-  ranked.map((item) => item.source),
-);
   return ranked.map(({ source, content }) => ({
     source,
     content,
