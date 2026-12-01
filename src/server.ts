@@ -44,9 +44,16 @@ app.post("/api/chat", async (req: Request, res: Response) => {
   };
 
   try {
-    const metadata = await streamAI(question.trim(), (token) => {
-      sendEvent({ type: "token", token });
-    });
+    // No trusted Moodle identity is integrated yet.
+// Explicitly deny knowledge retrieval until the server
+// receives a verified authorization context.
+const metadata = await streamAI(
+  question.trim(),
+  (token) => {
+    sendEvent({ type: "token", token });
+  },
+  null,
+);
 
     sendEvent({
       type: "done",

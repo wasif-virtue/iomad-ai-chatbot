@@ -1,5 +1,6 @@
 
 import { searchKnowledge } from "./knowledgeService.js";
+import type { AccessContext } from "./accessControl.js";
 
 type OllamaChatMessage = {
   role?: string;
@@ -36,12 +37,15 @@ Question:
 ${question}`;
 }
 
-async function prepareQuestion(question: string): Promise<{
+async function prepareQuestion(
+  question: string,
+  user: AccessContext | null = null,
+): Promise<{
   prompt: string;
   sources: string[];
   usedKnowledge: boolean;
 }> {
-  const results = await searchKnowledge(question);
+  const results = await searchKnowledge(question, user);
 
   const sources = [
     ...new Set(results.map((item) => item.source)),
@@ -72,8 +76,9 @@ function getAnswer(data: OllamaChatResponse): string {
 
 export async function askAI(
   question: string,
+  user: AccessContext | null = null,
 ): Promise<AIAnswer> {
-  const prepared = await prepareQuestion(question);
+  const prepared = await prepareQuestion(question, user);
 
   const response = await fetch(OLLAMA_URL, {
     method: "POST",
@@ -130,8 +135,9 @@ export async function askAI(
 export async function streamAI(
   question: string,
   onToken: (token: string) => void,
+  user: AccessContext | null = null,
 ): Promise<{ sources: string[]; usedKnowledge: boolean }> {
-  const prepared = await prepareQuestion(question);
+  const prepared = await prepareQuestion(question, user);
 
   const response = await fetch(OLLAMA_URL, {
     method: "POST",

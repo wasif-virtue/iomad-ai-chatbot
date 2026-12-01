@@ -101,6 +101,13 @@ async function extractDocumentText(
   throw new Error(`Unsupported document type: ${extension}`);
 }
 type KnowledgeScope = "platform_public" | "company" | "course" | "restricted";
+type DocumentPolicy = {
+  tenantId: string | null;
+  scope: KnowledgeScope;
+  allowedPermissions: string[];
+  courseId?: string;
+  documentId: string;
+};
 
 type KnowledgeChunk = {
   id: string;
@@ -160,10 +167,7 @@ async function loadKnowledge(): Promise<KnowledgeChunk[]> {
   console.log("Supported knowledge files:", supportedFiles);
 
   const chunks: Omit<KnowledgeChunk, "embedding">[] = [];
-  const documentPolicies: Record<
-    string,
-    Omit<KnowledgeChunk, "id" | "source" | "content" | "embedding">
-  > = {
+  const documentPolicies: Record<string, DocumentPolicy> = {
     "moodle-basics.md": {
       tenantId: null,
       scope: "platform_public",
@@ -180,11 +184,15 @@ async function loadKnowledge(): Promise<KnowledgeChunk[]> {
 
   for (const file of supportedFiles) {
     const fullPath = path.join(knowledgeDirectory, file);
+    const policy = documentPolicies[file];
+
+    if (!policy) {
+      console.warn(`[Knowledge] Skipping unclassified file: ${file}`);
+      continue;
+    }
 
     try {
       const document = await extractDocumentText(fullPath, file);
-
-      console.log(`[Knowledge] ${file} raw text:`, JSON.stringify(document));
 
       console.log(
         `[Knowledge] ${file}: extracted ${document.length} characters`,
@@ -207,16 +215,15 @@ async function loadKnowledge(): Promise<KnowledgeChunk[]> {
         const textChunks = splitIntoChunks(paragraph);
 
         for (const content of textChunks) {
-          const policy = documentPolicies[file];
           chunks.push({
   id: `${file}:${fileChunkCount}`,
   source: file,
   content,
-  tenantId: policy?.tenantId ?? null,
-  scope: policy?.scope ?? "restricted",
-  allowedPermissions: policy?.allowedPermissions ?? [],
-  ...(policy?.courseId ? { courseId: policy.courseId } : {}),
-  documentId: policy?.documentId ?? `unclassified-${file}`,
+  tenantId: policy.tenantId,
+  scope: policy.scope,
+  allowedPermissions: policy.allowedPermissions,
+  ...(policy.courseId ? { courseId: policy.courseId } : {}),
+  documentId: policy.documentId,
 });
           fileChunkCount++;
         }
@@ -302,14 +309,14 @@ export async function searchKnowledge(
 ): Promise<{ source: string; content: string }[]> {
   const chunks = await getKnowledge();
   // Fail closed when no trusted user context exists.
-if (!user || !user.authenticated) {
-  return [];
-}
+  if (!user || !user.authenticated) {
+    return [];
+  }
 
-// Filter knowledge before semantic ranking.
-const authorizedChunks = chunks.filter((chunk) =>
-  canAccessKnowledge(chunk, user),
-);
+  // Filter knowledge before semantic ranking.
+  const authorizedChunks = chunks.filter((chunk) =>
+    canAccessKnowledge(chunk, user),
+  );
 
   if (authorizedChunks.length === 0 || !question.trim()) {
     return [];
@@ -324,15 +331,15 @@ const authorizedChunks = chunks.filter((chunk) =>
   }
   console.log("[Search] Authorized chunks:", authorizedChunks.length);
 
-if (process.env.NODE_ENV !== "production") {
-  console.table(
-    authorizedChunks.map((chunk, index) => ({
-      index,
-      source: chunk.source,
-    })),
-  );
-}
- const ranked = authorizedChunks
+  if (process.env.NODE_ENV !== "production") {
+    console.table(
+      authorizedChunks.map((chunk, index) => ({
+        index,
+        source: chunk.source,
+      })),
+    );
+  }
+  const ranked = authorizedChunks
     .map((chunk) => ({
       source: chunk.source,
       content: chunk.content,
