@@ -181,6 +181,54 @@ async function loadKnowledge(): Promise<KnowledgeChunk[]> {
       documentId: "moodle-faq",
     },
   };
+  function validateDocumentPolicy(
+  file: string,
+  policy: DocumentPolicy,
+): void {
+  if (!policy.documentId.trim()) {
+    throw new Error(`Invalid documentId for ${file}`);
+  }
+
+  if (policy.scope === "platform_public") {
+    if (policy.tenantId !== null) {
+      throw new Error(
+        `Platform-public document ${file} must have tenantId null.`,
+      );
+    }
+
+    if (policy.allowedPermissions.length !== 0) {
+      throw new Error(
+        `Platform-public document ${file} must not require permissions.`,
+      );
+    }
+
+    return;
+  }
+
+  if (!policy.tenantId?.trim()) {
+    throw new Error(
+      `Non-public document ${file} must have a tenantId.`,
+    );
+  }
+
+  if (
+    policy.scope === "restricted" &&
+    policy.allowedPermissions.length === 0
+  ) {
+    throw new Error(
+      `Restricted document ${file} must define permissions.`,
+    );
+  }
+
+  if (
+    policy.scope === "course" &&
+    !policy.courseId?.trim()
+  ) {
+    throw new Error(
+      `Course document ${file} must define a courseId.`,
+    );
+  }
+}
 
   for (const file of supportedFiles) {
     const fullPath = path.join(knowledgeDirectory, file);
@@ -190,6 +238,7 @@ async function loadKnowledge(): Promise<KnowledgeChunk[]> {
       console.warn(`[Knowledge] Skipping unclassified file: ${file}`);
       continue;
     }
+    validateDocumentPolicy(file, policy);
 
     try {
       const document = await extractDocumentText(fullPath, file);
